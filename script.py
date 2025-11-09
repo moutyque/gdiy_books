@@ -13,6 +13,107 @@ from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
 
+def display_aggregated_books(aggregated: Dict[str, Dict]) -> None:
+    """
+    Display aggregated book recommendations as Markdown table sorted by count.
+    """
+    # Sort by count (descending), then by title
+    sorted_books = sorted(
+        aggregated.items(),
+        key=lambda x: (-x[1]['count'], x[1]['title'])
+    )
+
+    print(f"\n{'=' * 100}")
+    print(f"ALL RECOMMENDED BOOKS")
+    print(f"{'=' * 100}")
+    print(f"Total Unique Books: {len(sorted_books)}")
+    print(f"Total Recommendations: {sum(b['count'] for _, b in sorted_books)}")
+    print(f"{'=' * 100}\n")
+
+    # Print as Markdown table
+    print("| Name | Author | Read |")
+    print("|------|--------|------|")
+
+    for normalized, book in sorted_books:
+        # Escape pipe characters in title/author to avoid breaking table
+        title = book['title'].replace('|', '\\|')
+        author = book['author'].replace('|', '\\|')
+
+        print(f"| {title} | {author} | |")
+
+    print(f"\n{'=' * 100}")
+
+    # Show top 10 with episode details
+    print(f"\nTOP 10 MOST RECOMMENDED BOOKS (detailed view):\n")
+
+    for idx, (normalized, book) in enumerate(sorted_books[:10], 1):
+        print(f"{idx}. **{book['title']}** by {book['author']}")
+        print(f"   Recommended **{book['count']}** time(s)")
+
+        if book['urls']:
+            print(f"   URLs: {', '.join(book['urls'][:2])}")
+
+        print(f"   Episodes (showing first 5):")
+        for ep in book['episodes'][:5]:
+            print(f"     • {ep['title']} ({ep['date']})")
+
+        if len(book['episodes']) > 5:
+            print(f"     ... and {len(book['episodes']) - 5} more episodes")
+
+        print()
+
+    print(f"{'=' * 100}\n")
+
+
+def save_markdown_table(aggregated: Dict[str, Dict], filename: str = "books_table.md") -> None:
+    """
+    Save aggregated books as a standalone Markdown table file.
+    """
+    sorted_books = sorted(
+        aggregated.items(),
+        key=lambda x: (-x[1]['count'], x[1]['title'])
+    )
+
+    with open(filename, 'w', encoding='utf-8') as f:
+        f.write("# Recommended Books\n\n")
+        f.write(f"**Total Unique Books:** {len(sorted_books)}  \n")
+        f.write(f"**Total Recommendations:** {sum(b['count'] for _, b in sorted_books)}  \n\n")
+
+        f.write("| Name | Author | Read |\n")
+        f.write("|------|--------|------|\n")
+
+        for normalized, book in sorted_books:
+            title = book['title'].replace('|', '\\|')
+            author = book['author'].replace('|', '\\|')
+            f.write(f"| {title} | {author} |  |\n")
+
+        # Add detailed section
+        f.write("\n---\n\n")
+        f.write("## Top 10 Most Recommended Books\n\n")
+
+        for idx, (normalized, book) in enumerate(sorted_books[:10], 1):
+            f.write(f"### {idx}. {book['title']}\n\n")
+            f.write(f"**Author:** {book['author']}  \n")
+            f.write(f"**Recommended:** {book['count']} time(s)  \n\n")
+
+            if book['urls']:
+                f.write(f"**Links:**\n")
+                for url in book['urls'][:3]:
+                    f.write(f"- {url}\n")
+                f.write("\n")
+
+            f.write(f"**Featured in Episodes:**\n")
+            for ep in book['episodes'][:5]:
+                f.write(f"- {ep['title']} ({ep['date']})\n")
+
+            if len(book['episodes']) > 5:
+                f.write(f"- *...and {len(book['episodes']) - 5} more episodes*\n")
+
+            f.write("\n")
+
+    print(f"✓ Saved Markdown table to {filename}", file=sys.stderr)
+
+
 def extract_episode_id(input_str: str) -> str:
     """Extract episode ID from Spotify URL or return input if already an ID."""
     pattern = r'episode/([a-zA-Z0-9]+)'
@@ -316,56 +417,6 @@ def aggregate_books(results: List[Dict]) -> Dict[str, Dict]:
     return dict(aggregated)
 
 
-def display_aggregated_books(aggregated: Dict[str, Dict]) -> None:
-    """
-    Display aggregated book recommendations sorted by count.
-    """
-    # Sort by count (descending), then by title
-    sorted_books = sorted(
-        aggregated.items(),
-        key=lambda x: (-x[1]['count'], x[1]['title'])
-    )
-
-    print(f"\n{'='*100}")
-    print(f"ALL RECOMMENDED BOOKS (sorted by recommendation count)")
-    print(f"{'='*100}")
-    print(f"Total Unique Books: {len(sorted_books)}")
-    print(f"Total Recommendations: {sum(b['count'] for _, b in sorted_books)}")
-    print(f"{'='*100}\n")
-
-    print(f"{'Count':<8} {'Title':<50} {'Author':<40}")
-    print(f"{'-'*100}")
-
-    for normalized, book in sorted_books:
-        title = book['title'][:48] + '..' if len(book['title']) > 50 else book['title']
-        author = book['author'][:38] + '..' if len(book['author']) > 40 else book['author']
-
-        print(f"{book['count']:<8} {title:<50} {author:<40}")
-
-    print(f"\n{'='*100}")
-
-    # Show top 10 with episode details
-    print(f"\nTOP 10 MOST RECOMMENDED BOOKS (with episode details):\n")
-
-    for idx, (normalized, book) in enumerate(sorted_books[:10], 1):
-        print(f"{idx}. {book['title']} by {book['author']}")
-        print(f"   Recommended {book['count']} time(s)")
-
-        if book['urls']:
-            print(f"   URLs: {', '.join(book['urls'][:2])}")
-
-        print(f"   Episodes (showing first 5):")
-        for ep in book['episodes'][:5]:
-            print(f"     • {ep['title']} ({ep['date']})")
-
-        if len(book['episodes']) > 5:
-            print(f"     ... and {len(book['episodes']) - 5} more episodes")
-
-        print()
-
-    print(f"{'='*100}\n")
-
-
 def save_to_json(show_name: str, results: List[Dict], aggregated: Dict[str, Dict],
                  filename: str = "book_recommendations.json") -> None:
     """Save extracted book recommendations and aggregation to JSON file."""
@@ -427,22 +478,33 @@ def main():
         sys.exit(1)
 
     if len(sys.argv) < 2:
-        print(f"Usage: {sys.argv[0]} <episode_url_or_id> [--output filename.json]", file=sys.stderr)
+        print(f"Usage: {sys.argv[0]} <episode_url_or_id> [--output filename.json] [--markdown filename.md]",
+              file=sys.stderr)
         print(f"\nExamples:", file=sys.stderr)
         print(f"  {sys.argv[0]} https://open.spotify.com/episode/4gaCJVR2tBtdQT5aJh9bDI", file=sys.stderr)
-        print(f"  {sys.argv[0]} 4gaCJVR2tBtdQT5aJh9bDI --output my_books.json", file=sys.stderr)
+        print(f"  {sys.argv[0]} 4gaCJVR2tBtdQT5aJh9bDI --output books.json --markdown books.md", file=sys.stderr)
         sys.exit(1)
 
     episode_input = sys.argv[1]
 
-    # Parse output filename
+    # Parse output filenames
     output_file = "book_recommendations.json"
+    markdown_file = "books_table.md"
+
     if "--output" in sys.argv:
         try:
             idx = sys.argv.index("--output")
             output_file = sys.argv[idx + 1]
         except (IndexError, ValueError):
             print("ERROR: --output requires a filename", file=sys.stderr)
+            sys.exit(1)
+
+    if "--markdown" in sys.argv:
+        try:
+            idx = sys.argv.index("--markdown")
+            markdown_file = sys.argv[idx + 1]
+        except (IndexError, ValueError):
+            print("ERROR: --markdown requires a filename", file=sys.stderr)
             sys.exit(1)
 
     try:
@@ -473,11 +535,14 @@ def main():
         print("Aggregating book recommendations...", file=sys.stderr)
         aggregated = aggregate_books(results)
 
-        # Display aggregated books
+        # Display aggregated books as Markdown table
         display_aggregated_books(aggregated)
 
         # Save to JSON
         save_to_json(show_name, results, aggregated, output_file)
+
+        # Save Markdown table
+        save_markdown_table(aggregated, markdown_file)
 
     except requests.RequestException as e:
         print(f"ERROR: Network error - {e}", file=sys.stderr)
