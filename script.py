@@ -1,6 +1,6 @@
 """
-Spotify All Episodes Fetcher
-Fetches titles of ALL episodes from a Spotify show.
+Spotify Numbered Episodes Fetcher
+Fetches and displays only episodes where title STARTS with "#".
 """
 import os
 import sys
@@ -117,12 +117,30 @@ def get_all_episodes(show_id: str, access_token: str) -> List[Dict]:
     return episodes
 
 
-def display_episodes(show_name: str, episodes: List[Dict]) -> None:
-    """Pretty-print all episode titles."""
+def filter_numbered_episodes(episodes: List[Dict]) -> List[Dict]:
+    """
+    Filter episodes to keep only those where title STARTS with "#".
+
+    Examples that match:
+        "#2089 - Guest Name"
+        "#1 - First Episode"
+        "#1000"
+
+    Examples that DON'T match:
+        "Special Episode #100"
+        "Bonus: #1234 Clip"
+        "Interview #500 - Guest"
+    """
+    return [ep for ep in episodes if ep["name"].startswith("#")]
+
+
+def display_episodes(show_name: str, episodes: List[Dict], total_episodes: int) -> None:
+    """Pretty-print filtered episode titles."""
     print(f"\n{'='*100}")
     print(f"SHOW: {show_name}")
     print(f"{'='*100}")
-    print(f"Total Episodes: {len(episodes)}\n")
+    print(f"Total Episodes: {total_episodes}")
+    print(f"Numbered Episodes (starting with '#'): {len(episodes)}\n")
 
     # Sort by release date (newest first)
     episodes_sorted = sorted(episodes, key=lambda x: x["release_date"], reverse=True)
@@ -141,13 +159,14 @@ def display_episodes(show_name: str, episodes: List[Dict]) -> None:
     print(f"{'='*100}\n")
 
 
-def export_to_file(show_name: str, episodes: List[Dict], filename: str = "episodes.txt") -> None:
-    """Export episode titles to a text file."""
+def export_to_file(show_name: str, episodes: List[Dict], total_episodes: int, filename: str = "numbered_episodes.txt") -> None:
+    """Export filtered episode titles to a text file."""
     episodes_sorted = sorted(episodes, key=lambda x: x["release_date"], reverse=True)
 
     with open(filename, "w", encoding="utf-8") as f:
         f.write(f"Show: {show_name}\n")
-        f.write(f"Total Episodes: {len(episodes)}\n")
+        f.write(f"Total Episodes: {total_episodes}\n")
+        f.write(f"Numbered Episodes (starting with '#'): {len(episodes)}\n")
         f.write(f"{'='*100}\n\n")
 
         for idx, episode in enumerate(episodes_sorted, 1):
@@ -198,14 +217,20 @@ def main():
         print(f"Show ID: {show_id}", file=sys.stderr)
 
         # Fetch all episodes
-        episodes = get_all_episodes(show_id, access_token)
+        all_episodes = get_all_episodes(show_id, access_token)
+        total_count = len(all_episodes)
+
+        # Filter to numbered episodes only (starting with #)
+        print(f"Filtering for episodes starting with '#'...", file=sys.stderr)
+        numbered_episodes = filter_numbered_episodes(all_episodes)
+        print(f"Found {len(numbered_episodes)} numbered episodes out of {total_count} total", file=sys.stderr)
 
         # Display results
-        display_episodes(show_name, episodes)
+        display_episodes(show_name, numbered_episodes, total_count)
 
         # Export if requested
         if export_flag:
-            export_to_file(show_name, episodes)
+            export_to_file(show_name, numbered_episodes, total_count)
 
     except requests.RequestException as e:
         print(f"ERROR: Network error - {e}", file=sys.stderr)
