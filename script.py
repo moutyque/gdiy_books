@@ -1,164 +1,219 @@
-#!/usr/bin/env python3
 """
-Scrapes GDIY podcast episodes for reading recommendations.
-Handles the actual GDIY.fr site structure.
+Spotify All Episodes Fetcher
+Fetches titles of ALL episodes from a Spotify show.
 """
-
-import requests
-from bs4 import BeautifulSoup
-from urllib.parse import urljoin, urlparse
-import time
+import os
+import sys
 import re
+from typing import List, Dict
+import requests
+from dotenv import load_dotenv
 
 
-def fetch_page(url: str, timeout: int = 15) -> str | None:
-    """Fetch a page with proper headers and error handling."""
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (compatible; GDIYScraper/1.0)'
-    }
-    try:
-        response = requests.get(url, headers=headers, timeout=timeout)
-        response.raise_for_status()
-        return response.text
-    except requests.RequestException as e:
-        print(f"[ERROR] Failed to fetch {url}: {e}")
-        return None
-
-
-def extract_episode_urls(html: str, base_url: str) -> list[str]:
+def extract_episode_id(input_str: str) -> str:
     """
-    Extract all unique /podcast/* URLs from the episodes page.
-    Filters out collection pages and navigation links.
+    Extract episode ID from Spotify URL or return input if already an ID.
+
+    Examples:
+        https://open.spotify.com/episode/4gaCJVR2tBtdQT5aJh9bDI -> 4gaCJVR2tBtdQT5aJh9bDI
+        4gaCJVR2tBtdQT5aJh9bDI -> 4gaCJVR2tBtdQT5aJh9bDI
     """
-    soup = BeautifulSoup(html, 'html.parser')
-    urls = set()
-
-    for link in soup.find_all('a', href=True):
-        href = link['href']
-        # Match podcast episode URLs
-        if '/podcast/' in href:
-            full_url = urljoin(base_url, href)
-            parsed = urlparse(full_url)
-
-            # Only include individual episode pages, not the index
-            if parsed.path != '/podcast/' and parsed.path.startswith('/podcast/'):
-                urls.add(full_url)
-
-    return sorted(list(urls))
+    pattern = r'episode/([a-zA-Z0-9]+)'
+    match = re.search(pattern, input_str)
+    if match:
+        return match.group(1)
+    return input_str.strip()
 
 
-def extract_recommendations(html: str) -> list[str]:
+def get_access_token(client_id: str, client_secret: str) -> str:
     """
-    Find 'Les recommandations de lecture' heading and extract
-    list items that follow it. Also handles variations like
-    'Recommandations de lecture' or 'Les recommandations'.
+    Authenticate with Spotify API using Client Credentials flow.
+    Returns access token or raises exception on failure.
     """
-    soup = BeautifulSoup(html, 'html.parser')
-    recommendations = []
-
-    # Search pattern for recommendations heading (case-insensitive)
-    pattern = re.compile(
-        r'(les\s+)?recommandations?\s+(de\s+)?lecture',
-        re.IGNORECASE
+    auth_url = "https://accounts.spotify.com/api/token"
+    response = requests.post(
+        auth_url,
+        auth=(client_id, client_secret),
+        data={"grant_type": "client_credentials"},
+        timeout=10
     )
 
-    # Search in all potential heading and emphasis tags
-    for element in soup.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'strong', 'b', 'span']):
-        text = element.get_text(strip=True)
-        if pattern.search(text):
-            print(f"       → Found recommendations heading: '{text}'")
+    if response.status_code != 200:
+        raise Exception(f"Authentication failed: {response.status_code} - {response.text}")
 
-            # Look for list in next siblings
-            current = element
-            for _ in range(5):  # Check next 5 siblings
-                current = current.find_next_sibling()
-                if not current:
-                    break
-
-                if current.name in ['ul', 'ol']:
-                    for li in current.find_all('li', recursive=False):
-                        rec_text = li.get_text(strip=True)
-                        if rec_text:
-                            recommendations.append(rec_text)
-                    break
-
-                # Sometimes recommendations are in a div or plain text
-                if current.name == 'div':
-                    nested_list = current.find(['ul', 'ol'])
-                    if nested_list:
-                        for li in nested_list.find_all('li'):
-                            rec_text = li.get_text(strip=True)
-                            if rec_text:
-                                recommendations.append(rec_text)
-                        break
-
-            if recommendations:
-                break
-
-    return recommendations
+    data = response.json()
+    return data["access_token"]
 
 
-def scrape_gdiy_recommendations(episodes_url: str, limit: int | None = None) -> list[str]:
+def get_show_id_from_episode(episode_id: str, access_token: str) -> str:
     """
-    Main function: scrape all recommendations from GDIY podcast episodes.
-
-    Args:
-        episodes_url: Base URL of the episodes page
-        limit: Optional limit on number of episodes to process (for testing)
+    Fetch episode metadata and extract the show ID.
     """
-    print(f"[INFO] Fetching episodes index: {episodes_url}")
-    html = fetch_page(episodes_url)
-    if not html:
-        print("[ERROR] Could not fetch episodes page")
-        return []
+    api_url = f"https://api.spotify.com/v1/episodes/{episode_id}"
+    headers = {"Authorization": f"Bearer {access_token}"}
 
-    episode_urls = extract_episode_urls(html, episodes_url)
+    response = requests.get(api_url, headers=headers, timeout=10)
 
-    if limit:
-        episode_urls = episode_urls[:limit]
+    if response.status_code == 404:
+        raise Exception(f"Episode not found: {episode_id}")
+    elif response.status_code == 429:
+        retry_after = response.headers.get("Retry-After", "unknown")
+        raise Exception(f"Rate limit exceeded. Retry after {retry_after} seconds")
+    elif response.status_code != 200:
+        raise Exception(f"API error: {response.status_code} - {response.text}")
 
-    print(f"[INFO] Found {len(episode_urls)} episode URLs")
+    episode_data = response.json()
+    return episode_data["show"]["id"], episode_data["show"]["name"]
 
-    all_recommendations = []
-    episodes_with_recs = 0
 
-    for i, url in enumerate(episode_urls, 1):
-        print(f"[INFO] [{i}/{len(episode_urls)}] Processing: {url}")
-        episode_html = fetch_page(url)
+def get_all_episodes(show_id: str, access_token: str) -> List[Dict]:
+    """
+    Fetch ALL episodes from a show using pagination.
+    Returns list of episode dictionaries with 'name' and 'release_date'.
+    """
+    episodes = []
+    limit = 50  # Max per page
+    offset = 0
+    headers = {"Authorization": f"Bearer {access_token}"}
 
-        if episode_html:
-            recs = extract_recommendations(episode_html)
-            if recs:
-                episodes_with_recs += 1
-                print(f"       ✓ Found {len(recs)} recommendation(s)")
-                all_recommendations.extend(recs)
-            else:
-                print(f"       ⊘ No recommendations found")
+    print(f"Fetching episodes (this may take a moment for large shows)...", file=sys.stderr)
 
-        # Be polite to the server
-        time.sleep(1)
+    while True:
+        api_url = f"https://api.spotify.com/v1/shows/{show_id}/episodes"
+        params = {
+            "limit": limit,
+            "offset": offset,
+            "market": "US"  # Optional: can be removed or parameterized
+        }
 
-    print(f"\n[SUMMARY] Processed {len(episode_urls)} episodes, "
-          f"found recommendations in {episodes_with_recs} episodes")
+        response = requests.get(api_url, headers=headers, params=params, timeout=10)
 
-    return all_recommendations
+        if response.status_code == 404:
+            raise Exception(f"Show not found: {show_id}")
+        elif response.status_code == 429:
+            retry_after = response.headers.get("Retry-After", "unknown")
+            raise Exception(f"Rate limit exceeded. Retry after {retry_after} seconds")
+        elif response.status_code != 200:
+            raise Exception(f"API error: {response.status_code} - {response.text}")
+
+        data = response.json()
+
+        # Extract episode info
+        for item in data["items"]:
+            episodes.append({
+                "name": item["name"],
+                "release_date": item["release_date"],
+                "duration_ms": item["duration_ms"],
+                "id": item["id"]
+            })
+
+        # Check if more pages exist
+        if data["next"] is None:
+            break
+
+        offset += limit
+        print(f"  Fetched {len(episodes)} episodes so far...", file=sys.stderr)
+
+    return episodes
+
+
+def display_episodes(show_name: str, episodes: List[Dict]) -> None:
+    """Pretty-print all episode titles."""
+    print(f"\n{'='*100}")
+    print(f"SHOW: {show_name}")
+    print(f"{'='*100}")
+    print(f"Total Episodes: {len(episodes)}\n")
+
+    # Sort by release date (newest first)
+    episodes_sorted = sorted(episodes, key=lambda x: x["release_date"], reverse=True)
+
+    print(f"{'#':<6} {'Release Date':<15} {'Title':<75}")
+    print(f"{'-'*100}")
+
+    for idx, episode in enumerate(episodes_sorted, 1):
+        title = episode["name"]
+        # Truncate long titles
+        if len(title) > 72:
+            title = title[:69] + "..."
+
+        print(f"{idx:<6} {episode['release_date']:<15} {title:<75}")
+
+    print(f"{'='*100}\n")
+
+
+def export_to_file(show_name: str, episodes: List[Dict], filename: str = "episodes.txt") -> None:
+    """Export episode titles to a text file."""
+    episodes_sorted = sorted(episodes, key=lambda x: x["release_date"], reverse=True)
+
+    with open(filename, "w", encoding="utf-8") as f:
+        f.write(f"Show: {show_name}\n")
+        f.write(f"Total Episodes: {len(episodes)}\n")
+        f.write(f"{'='*100}\n\n")
+
+        for idx, episode in enumerate(episodes_sorted, 1):
+            f.write(f"{idx}. [{episode['release_date']}] {episode['name']}\n")
+
+    print(f"✓ Exported to {filename}", file=sys.stderr)
+
+
+def main():
+    """CLI entry point."""
+    # Load environment variables
+    load_dotenv()
+    client_id = os.getenv("SPOTIFY_CLIENT_ID")
+    client_secret = os.getenv("SPOTIFY_CLIENT_SECRET")
+
+    # Validate credentials
+    if not client_id or not client_secret:
+        print("ERROR: Missing Spotify API credentials", file=sys.stderr)
+        print("\nSetup instructions:", file=sys.stderr)
+        print("1. Create app at https://developer.spotify.com/dashboard", file=sys.stderr)
+        print("2. Create .env file with:", file=sys.stderr)
+        print("   SPOTIFY_CLIENT_ID=your_client_id", file=sys.stderr)
+        print("   SPOTIFY_CLIENT_SECRET=your_client_secret", file=sys.stderr)
+        sys.exit(1)
+
+    # Parse command-line arguments
+    if len(sys.argv) < 2:
+        print(f"Usage: {sys.argv[0]} <episode_url_or_id> [--export]", file=sys.stderr)
+        print(f"\nExamples:", file=sys.stderr)
+        print(f"  {sys.argv[0]} https://open.spotify.com/episode/4gaCJVR2tBtdQT5aJh9bDI", file=sys.stderr)
+        print(f"  {sys.argv[0]} 4gaCJVR2tBtdQT5aJh9bDI --export", file=sys.stderr)
+        sys.exit(1)
+
+    episode_input = sys.argv[1]
+    export_flag = "--export" in sys.argv
+
+    try:
+        # Extract episode ID
+        episode_id = extract_episode_id(episode_input)
+        print(f"Looking up episode: {episode_id}...", file=sys.stderr)
+
+        # Authenticate
+        access_token = get_access_token(client_id, client_secret)
+
+        # Get show ID from episode
+        show_id, show_name = get_show_id_from_episode(episode_id, access_token)
+        print(f"Found show: {show_name}", file=sys.stderr)
+        print(f"Show ID: {show_id}", file=sys.stderr)
+
+        # Fetch all episodes
+        episodes = get_all_episodes(show_id, access_token)
+
+        # Display results
+        display_episodes(show_name, episodes)
+
+        # Export if requested
+        if export_flag:
+            export_to_file(show_name, episodes)
+
+    except requests.RequestException as e:
+        print(f"ERROR: Network error - {e}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    EPISODES_URL = "https://www.gdiy.fr/episodes/"
-
-    # For testing, you can set a limit: scrape_gdiy_recommendations(EPISODES_URL, limit=10)
-    recommendations = scrape_gdiy_recommendations(EPISODES_URL)
-
-    print("\n" + "=" * 70)
-    print(f"TOTAL RECOMMENDATIONS COLLECTED: {len(recommendations)}")
-    print("=" * 70 + "\n")
-
-    if recommendations:
-        for idx, rec in enumerate(recommendations, 1):
-            print(f"{idx}. {rec}")
-    else:
-        print("No recommendations found. Possible reasons:")
-        print("- The 'Les recommandations de lecture' section may not exist on these pages")
-        print("- The HTML structure may have changed")
-        print("- Try visiting a few episode URLs manually to verify content")
+    main()
