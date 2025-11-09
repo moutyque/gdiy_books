@@ -1,6 +1,6 @@
 """
 Spotify Episodes Book Recommendations Extractor with Aggregation
-Fetches numbered episodes, extracts books from HTML, and aggregates recommendations.
+Fetches numbered episodes, extracts books from HTML (Title - Author format), and aggregates.
 """
 import os
 import sys
@@ -137,11 +137,43 @@ def normalize_book_title(title: str) -> str:
     return normalized
 
 
+def parse_title_author(text: str) -> tuple:
+    """
+    Parse "Title - Author" format from link text.
+
+    Args:
+        text: Full text from <a> tag, expected format "Title - Author"
+
+    Returns:
+        Tuple of (title, author). If no separator found, returns (text, "Unknown")
+
+    Examples:
+        "Sapiens - Yuval Noah Harari" -> ("Sapiens", "Yuval Noah Harari")
+        "Thinking, Fast and Slow - Daniel Kahneman" -> ("Thinking, Fast and Slow", "Daniel Kahneman")
+        "Just a Title" -> ("Just a Title", "Unknown")
+        "Title - Author - Extra" -> ("Title", "Author - Extra")
+    """
+    text = text.strip()
+
+    # Look for " - " separator (space-dash-space)
+    # Split only on first occurrence to handle titles with dashes
+    parts = text.split(' - ', 1)
+
+    if len(parts) == 2:
+        title = parts[0].strip()
+        author = parts[1].strip()
+        return title, author
+
+    # No separator found, treat entire text as title
+    return text, "Unknown"
+
+
 def extract_book_recommendations_html(html_description: str) -> Optional[List[Dict]]:
     """
     Extract book recommendations from HTML description.
 
     Looks for section "Les recommandations de lecture :" and parses <a> tags in lists.
+    Each link text is expected in format "Title - Author".
 
     Returns:
         List of dicts with 'book', 'author', and 'url' keys, or None if not found.
@@ -184,38 +216,22 @@ def extract_book_recommendations_html(html_description: str) -> Optional[List[Di
         links = li.find_all('a', href=True)
 
         for link in links:
-            book_title = link.get_text().strip()
+            full_text = link.get_text().strip()
             book_url = link['href']
 
-            # Skip empty or very short titles
-            if len(book_title) < 3:
+            # Skip empty or very short text
+            if len(full_text) < 3:
                 continue
 
-            # Try to find author in surrounding text
-            author = "Unknown"
-            full_text = li.get_text()
-            remaining_text = full_text.replace(book_title, '', 1).strip()
+            # Parse "Title - Author" format
+            title, author = parse_title_author(full_text)
 
-            # Author extraction patterns
-            author_patterns = [
-                r'^by\s+(.+?)(?:\s*[,;.]|$)',
-                r'^-\s+(.+?)(?:\s*[,;.]|$)',
-                r'^,\s+(.+?)(?:\s*[,;.]|$)',
-                r'^\(\s*(.+?)\s*\)',
-                r'^de\s+(.+?)(?:\s*[,;.]|$)',
-                r'^par\s+(.+?)(?:\s*[,;.]|$)',
-            ]
-
-            for pattern in author_patterns:
-                match = re.match(pattern, remaining_text, re.IGNORECASE)
-                if match:
-                    author = match.group(1).strip()
-                    break
-
-            author = author.strip('.,;()[]')
+            # Skip if title is too short after parsing
+            if len(title) < 2:
+                continue
 
             books.append({
-                "book": book_title,
+                "book": title,
                 "author": author,
                 "url": book_url
             })
