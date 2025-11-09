@@ -1,12 +1,13 @@
 """
-Spotify Episodes Book Recommendations Extractor (HTML Parser)
-Fetches numbered episodes and extracts book links from HTML descriptions.
+Spotify Episodes Book Recommendations Extractor with Aggregation
+Fetches numbered episodes, extracts books from HTML, and aggregates recommendations.
 """
 import os
 import sys
 import re
 import json
 from typing import List, Dict, Optional
+from collections import defaultdict
 import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
@@ -113,6 +114,29 @@ def filter_numbered_episodes(episodes: List[Dict]) -> List[Dict]:
     return [ep for ep in episodes if ep["name"].startswith("#")]
 
 
+def normalize_book_title(title: str) -> str:
+    """
+    Normalize book title for comparison.
+    Removes extra whitespace, converts to lowercase, removes special chars.
+    """
+    # Convert to lowercase
+    normalized = title.lower()
+
+    # Remove common punctuation at start/end
+    normalized = normalized.strip('.,;:!?()[]{}"\'-')
+
+    # Normalize whitespace
+    normalized = ' '.join(normalized.split())
+
+    # Remove common articles at start (for better matching)
+    for article in ['the ', 'a ', 'an ', 'le ', 'la ', 'les ', 'un ', 'une ']:
+        if normalized.startswith(article):
+            normalized = normalized[len(article):]
+            break
+
+    return normalized
+
+
 def extract_book_recommendations_html(html_description: str) -> Optional[List[Dict]]:
     """
     Extract book recommendations from HTML description.
@@ -128,7 +152,6 @@ def extract_book_recommendations_html(html_description: str) -> Optional[List[Di
     soup = BeautifulSoup(html_description, 'html.parser')
 
     # Find the recommendations heading
-    # Look for text containing "Les recommandations de lecture"
     heading = None
     for tag in soup.find_all(['h2', 'h3', 'h4', 'p', 'strong', 'b']):
         if 'recommandations de lecture' in tag.get_text().lower():
@@ -140,21 +163,16 @@ def extract_book_recommendations_html(html_description: str) -> Optional[List[Di
 
     books = []
 
-    # Find all content after the heading until next major heading or end
-    current = heading.next_sibling
-
-    # Collect all list items after the heading
+    # Find next <ul> or <ol> after heading
+    next_list = heading.find_next(['ul', 'ol'])
     list_items = []
 
-    # Strategy 1: Find next <ul> or <ol> after heading
-    next_list = heading.find_next(['ul', 'ol'])
     if next_list:
         list_items = next_list.find_all('li')
     else:
-        # Strategy 2: Look for <li> tags in subsequent siblings
+        # Look for <li> tags in subsequent siblings
         for sibling in heading.find_next_siblings():
             if sibling.name in ['h1', 'h2', 'h3', 'h4']:
-                # Stop at next heading
                 break
             if sibling.name in ['ul', 'ol']:
                 list_items.extend(sibling.find_all('li'))
@@ -163,7 +181,6 @@ def extract_book_recommendations_html(html_description: str) -> Optional[List[Di
 
     # Extract books from list items
     for li in list_items:
-        # Find all <a> tags in this list item
         links = li.find_all('a', href=True)
 
         for link in links:
@@ -176,20 +193,10 @@ def extract_book_recommendations_html(html_description: str) -> Optional[List[Di
 
             # Try to find author in surrounding text
             author = "Unknown"
-
-            # Get all text from the <li>, then try to extract author
             full_text = li.get_text()
-
-            # Common patterns for author after book title:
-            # "Book Title by Author"
-            # "Book Title - Author"
-            # "Book Title, Author"
-            # "Book Title (Author)"
-
-            # Remove the book title from full text to get remainder
             remaining_text = full_text.replace(book_title, '', 1).strip()
 
-            # Try to extract author from remaining text
+            # Author extraction patterns
             author_patterns = [
                 r'^by\s+(.+?)(?:\s*[,;.]|$)',
                 r'^-\s+(.+?)(?:\s*[,;.]|$)',
@@ -205,7 +212,6 @@ def extract_book_recommendations_html(html_description: str) -> Optional[List[Di
                     author = match.group(1).strip()
                     break
 
-            # Clean up author name
             author = author.strip('.,;()[]')
 
             books.append({
@@ -245,20 +251,134 @@ def process_episodes_for_books(episodes: List[Dict]) -> List[Dict]:
     return results
 
 
-def save_to_json(show_name: str, results: List[Dict], filename: str = "book_recommendations.json") -> None:
-    """Save extracted book recommendations to JSON file."""
+def aggregate_books(results: List[Dict]) -> Dict[str, Dict]:
+    """
+    Aggregate all books across episodes with recommendation counts.
+
+    Returns:
+        Dict mapping normalized_title -> {
+            'title': original_title,
+            'author': author,
+            'count': recommendation_count,
+            'urls': list of unique URLs,
+            'episodes': list of episode titles
+        }
+    """
+    aggregated = defaultdict(lambda: {
+        'title': '',
+        'author': '',
+        'count': 0,
+        'urls': set(),
+        'episodes': []
+    })
+
+    for result in results:
+        for book in result['books']:
+            normalized = normalize_book_title(book['book'])
+
+            entry = aggregated[normalized]
+
+            # Keep the first/most common title and author seen
+            if not entry['title']:
+                entry['title'] = book['book']
+                entry['author'] = book['author']
+
+            entry['count'] += 1
+
+            if book['url']:
+                entry['urls'].add(book['url'])
+
+            entry['episodes'].append({
+                'title': result['episode_title'],
+                'date': result['release_date']
+            })
+
+    # Convert sets to lists for JSON serialization
+    for entry in aggregated.values():
+        entry['urls'] = list(entry['urls'])
+
+    return dict(aggregated)
+
+
+def display_aggregated_books(aggregated: Dict[str, Dict]) -> None:
+    """
+    Display aggregated book recommendations sorted by count.
+    """
+    # Sort by count (descending), then by title
+    sorted_books = sorted(
+        aggregated.items(),
+        key=lambda x: (-x[1]['count'], x[1]['title'])
+    )
+
+    print(f"\n{'='*100}")
+    print(f"ALL RECOMMENDED BOOKS (sorted by recommendation count)")
+    print(f"{'='*100}")
+    print(f"Total Unique Books: {len(sorted_books)}")
+    print(f"Total Recommendations: {sum(b['count'] for _, b in sorted_books)}")
+    print(f"{'='*100}\n")
+
+    print(f"{'Count':<8} {'Title':<50} {'Author':<40}")
+    print(f"{'-'*100}")
+
+    for normalized, book in sorted_books:
+        title = book['title'][:48] + '..' if len(book['title']) > 50 else book['title']
+        author = book['author'][:38] + '..' if len(book['author']) > 40 else book['author']
+
+        print(f"{book['count']:<8} {title:<50} {author:<40}")
+
+    print(f"\n{'='*100}")
+
+    # Show top 10 with episode details
+    print(f"\nTOP 10 MOST RECOMMENDED BOOKS (with episode details):\n")
+
+    for idx, (normalized, book) in enumerate(sorted_books[:10], 1):
+        print(f"{idx}. {book['title']} by {book['author']}")
+        print(f"   Recommended {book['count']} time(s)")
+
+        if book['urls']:
+            print(f"   URLs: {', '.join(book['urls'][:2])}")
+
+        print(f"   Episodes (showing first 5):")
+        for ep in book['episodes'][:5]:
+            print(f"     • {ep['title']} ({ep['date']})")
+
+        if len(book['episodes']) > 5:
+            print(f"     ... and {len(book['episodes']) - 5} more episodes")
+
+        print()
+
+    print(f"{'='*100}\n")
+
+
+def save_to_json(show_name: str, results: List[Dict], aggregated: Dict[str, Dict],
+                 filename: str = "book_recommendations.json") -> None:
+    """Save extracted book recommendations and aggregation to JSON file."""
     output = {
         "show_name": show_name,
         "total_episodes": len(results),
         "episodes_with_books": sum(1 for r in results if r["has_recommendations"]),
         "total_books": sum(len(r["books"]) for r in results),
-        "episodes": results
+        "unique_books": len(aggregated),
+        "episodes": results,
+        "aggregated_books": [
+            {
+                "title": book['title'],
+                "author": book['author'],
+                "recommendation_count": book['count'],
+                "urls": book['urls'],
+                "episodes": book['episodes']
+            }
+            for normalized, book in sorted(
+                aggregated.items(),
+                key=lambda x: (-x[1]['count'], x[1]['title'])
+            )
+        ]
     }
 
     with open(filename, "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
 
-    print(f"\n✓ Saved to {filename}", file=sys.stderr)
+    print(f"✓ Saved to {filename}", file=sys.stderr)
 
 
 def display_summary(results: List[Dict]) -> None:
@@ -267,30 +387,11 @@ def display_summary(results: List[Dict]) -> None:
     total_books = sum(len(r["books"]) for r in results)
 
     print(f"\n{'='*80}")
-    print(f"BOOK RECOMMENDATIONS SUMMARY")
+    print(f"EXTRACTION SUMMARY")
     print(f"{'='*80}")
     print(f"Total Episodes Processed: {len(results)}")
     print(f"Episodes with Book Recommendations: {episodes_with_books}")
     print(f"Total Books Found: {total_books}")
-    print(f"{'='*80}\n")
-
-    # Show sample
-    print("Sample Episodes with Books:\n")
-    count = 0
-    for result in results:
-        if result["has_recommendations"] and count < 3:
-            print(f"📚 {result['episode_title']}")
-            print(f"   Date: {result['release_date']}")
-            print(f"   Books ({len(result['books'])}):")
-            for book in result["books"][:5]:  # Show first 5
-                print(f"     • {book['book']} by {book['author']}")
-                if book['url']:
-                    print(f"       🔗 {book['url'][:60]}...")
-            if len(result["books"]) > 5:
-                print(f"     ... and {len(result['books']) - 5} more")
-            print()
-            count += 1
-
     print(f"{'='*80}\n")
 
 
@@ -352,8 +453,15 @@ def main():
         # Display summary
         display_summary(results)
 
+        # Aggregate books across all episodes
+        print("Aggregating book recommendations...", file=sys.stderr)
+        aggregated = aggregate_books(results)
+
+        # Display aggregated books
+        display_aggregated_books(aggregated)
+
         # Save to JSON
-        save_to_json(show_name, results, output_file)
+        save_to_json(show_name, results, aggregated, output_file)
 
     except requests.RequestException as e:
         print(f"ERROR: Network error - {e}", file=sys.stderr)
